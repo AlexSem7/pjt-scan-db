@@ -1,0 +1,21 @@
+{
+  "name": "pjt-scan-web",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Application web statique PJT SCAN (homologation véhicules PMR) connectée à Supabase",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1 --port 5173",
+    "build": "vite build",
+    "preview": "vite preview --host 127.0.0.1 --port 4173"
+  },
+  "dependencies": {
+    "@supabase/supabase-js": "^2.49.4",
+    "jspdf": "^2.5.2",
+    "jspdf-autotable": "^3.8.4",
+    "three": "^0.174.0"
+  },
+  "devDependencies": {
+    "vite": "^6.2.0"
+  }
+}

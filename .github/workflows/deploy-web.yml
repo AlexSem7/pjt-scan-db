@@ -1,0 +1,89 @@
+name: Deploy PJT SCAN Web to GitHub Pages
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Security guard — forbid .env and secret keys in Git
+        working-directory: .
+        run: |
+          if [ -f ".env" ] || [ -f "web/.env" ] || [ -f "web/env-config.js" ]; then
+            echo "::error::Fichier sensible (.env ou web/env-config.js) détecté dans le dépôt Git !"
+            exit 1
+          fi
+          if grep -RInE 'sb_secret_[A-Za-z0-9_-]{12,}' --exclude-dir=.git --exclude-dir=node_modules --exclude='deploy-web.yml' . ; then
+            echo "::error::Clé secrète sb_secret_ détectée dans les fichiers suivis !"
+            exit 1
+          fi
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install web dependencies
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install
+          fi
+
+      - name: Build static web app (Vite)
+        env:
+          VITE_SUPABASE_URL: ${{ vars.VITE_SUPABASE_URL || secrets.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_PUBLISHABLE_KEY: ${{ vars.VITE_SUPABASE_PUBLISHABLE_KEY || secrets.VITE_SUPABASE_PUBLISHABLE_KEY }}
+        run: |
+          if [ -z "$VITE_SUPABASE_URL" ] || [ -z "$VITE_SUPABASE_PUBLISHABLE_KEY" ]; then
+            echo "::error::Définissez VITE_SUPABASE_URL et VITE_SUPABASE_PUBLISHABLE_KEY dans Settings > Secrets and variables > Actions."
+            exit 1
+          fi
+          case "$VITE_SUPABASE_PUBLISHABLE_KEY" in
+            sb_secret_*)
+              echo "::error::Refus de build : utilisez uniquement la Publishable key (sb_publishable_...), jamais la Secret key."
+              exit 1
+              ;;
+          esac
+          npm run build
+          touch dist/.nojekyll
+
+      - name: Setup Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload GitHub Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: web/dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

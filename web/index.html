@@ -1,0 +1,403 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#0284c7" />
+    <meta name="description" content="PJT SCAN — Suivi de scan 3D, signature opérateur et contrôle de conformité PMR" />
+    <link rel="manifest" href="./manifest.json" />
+    <link rel="icon" type="image/svg+xml" href="./icon.svg" />
+    <link rel="stylesheet" href="./src/styles.css" />
+    <title>PJT SCAN — Homologation Véhicules PMR</title>
+    <script type="importmap">
+      {
+        "imports": {
+          "@supabase/supabase-js": "https://esm.sh/@supabase/supabase-js@2",
+          "three": "https://esm.sh/three@0.174.0",
+          "three/addons/": "https://esm.sh/three@0.174.0/examples/jsm/",
+          "jspdf": "https://esm.sh/jspdf@2.5.2",
+          "jspdf-autotable": "https://esm.sh/jspdf-autotable@3.8.4?deps=jspdf@2.5.2"
+        }
+      }
+    </script>
+  </head>
+  <body>
+    <div id="app">
+      <header class="topbar">
+        <div class="topbar-brand">
+          <img src="./icon.svg" alt="PJT SCAN" class="brand-logo" />
+          <div>
+            <h1>PJT SCAN</h1>
+            <p class="subtitle">Homologation Véhicules PMR · Scan 3D &amp; Contrôle</p>
+          </div>
+        </div>
+
+        <div class="topbar-controls">
+          <label class="control-group">
+            <span>Session / Véhicule</span>
+            <select id="session-select" aria-label="Sélectionner une session de scan">
+              <option value="">Chargement des sessions…</option>
+            </select>
+          </label>
+
+          <label class="control-group">
+            <span>Profil actif</span>
+            <select id="user-select" aria-label="Sélectionner le profil actif">
+              <option value="">Chargement des profils…</option>
+            </select>
+          </label>
+
+          <div class="session-status-wrap">
+            <span class="control-label">Statut dossier</span>
+            <span id="session-status-badge" class="badge badge-neutral">—</span>
+          </div>
+
+          <button id="refresh-btn" type="button" class="btn btn-ghost" title="Actualiser les données Supabase">
+            ↻ Actualiser
+          </button>
+        </div>
+      </header>
+
+      <nav class="tabs" role="tablist" aria-label="Modes d'utilisation">
+        <button id="tab-btn-operator" class="tab-btn active" role="tab" aria-selected="true" data-tab="operator">
+          <span class="tab-icon">📋</span>
+          <span>Opérateur</span>
+          <small>Scan guidé &amp; signature</small>
+        </button>
+        <button id="tab-btn-inspector" class="tab-btn" role="tab" aria-selected="false" data-tab="inspector">
+          <span class="tab-icon">🧊</span>
+          <span>Inspecteur</span>
+          <small>3D, annotations &amp; conformité</small>
+        </button>
+      </nav>
+
+      <main class="main-container">
+        <div id="global-alert" class="alert hidden" role="alert"></div>
+
+        <!-- ONGLET 1 : OPÉRATEUR -->
+        <section id="panel-operator" class="tab-panel active" role="tabpanel">
+          <div class="operator-layout">
+            <!-- Checklist 12 zones -->
+            <div class="card card-wide">
+              <div class="card-header">
+                <div>
+                  <h2>Checklist des 12 zones de scan</h2>
+                  <p class="muted">Synchronisation temps réel avec <code>validation_zones</code></p>
+                </div>
+                <div class="progress-pill">
+                  <span id="op-zones-count">0 / 12</span>
+                  <div class="progress-mini">
+                    <div id="op-zones-bar" class="progress-mini-fill" style="width: 0%"></div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="zones-split">
+                <div>
+                  <h3 class="group-title">Extérieur (6 zones)</h3>
+                  <div id="op-zones-ext" class="zone-list"></div>
+                </div>
+                <div>
+                  <h3 class="group-title">Intérieur (6 zones)</h3>
+                  <div id="op-zones-int" class="zone-list"></div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Chronométrage 5 phases -->
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h2>Chronométrage (objectif ≤ 150 min)</h2>
+                  <p class="muted">Durées par phase (2h30 max)</p>
+                </div>
+                <span id="chrono-total-badge" class="badge badge-ok">0 / 150 min</span>
+              </div>
+
+              <div class="gauge-wrap">
+                <div class="gauge-track">
+                  <div id="chrono-gauge-fill" class="gauge-fill" style="width: 0%"></div>
+                  <div class="gauge-target-mark" title="Objectif 150 min (2h30)"></div>
+                </div>
+                <div class="gauge-legend">
+                  <span>0 min</span>
+                  <span id="chrono-status-text">Dans l'objectif (2h30)</span>
+                  <span>150 min</span>
+                </div>
+              </div>
+
+              <form id="chrono-form" class="chrono-form">
+                <div class="chrono-grid">
+                  <label>
+                    <span>1. Préparation (min)</span>
+                    <input type="number" min="0" max="600" id="duree_prep_min" name="duree_prep_min" value="0" />
+                  </label>
+                  <label>
+                    <span>2. Scan Extérieur (min)</span>
+                    <input type="number" min="0" max="600" id="duree_ext_min" name="duree_ext_min" value="0" />
+                  </label>
+                  <label>
+                    <span>3. Scan Intérieur (min)</span>
+                    <input type="number" min="0" max="600" id="duree_int_min" name="duree_int_min" value="0" />
+                  </label>
+                  <label>
+                    <span>4. Contrôle &amp; Rescan (min)</span>
+                    <input type="number" min="0" max="600" id="duree_ctrl_rescan_min" name="duree_ctrl_rescan_min" value="0" />
+                  </label>
+                  <label>
+                    <span>5. Upload &amp; Archivage (min)</span>
+                    <input type="number" min="0" max="600" id="duree_upload_min" name="duree_upload_min" value="0" />
+                  </label>
+                </div>
+                <button type="submit" id="save-chrono-btn" class="btn btn-primary full-width">
+                  Enregistrer les temps
+                </button>
+              </form>
+            </div>
+
+            <!-- Signature électronique -->
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h2>Signature électronique opérateur</h2>
+                  <p class="muted">Signez au doigt ou à la souris pour soumettre le dossier</p>
+                </div>
+              </div>
+
+              <div class="signature-box">
+                <canvas id="signature-canvas" aria-label="Zone de signature électronique"></canvas>
+                <div class="signature-hint" id="signature-hint">Signez ici (souris ou tactile)</div>
+              </div>
+
+              <div id="existing-signature-preview" class="existing-sig hidden">
+                <span class="muted">Dernière signature enregistrée :</span>
+                <img id="existing-signature-img" alt="Signature opérateur enregistrée" />
+                <small id="existing-signature-date" class="muted"></small>
+              </div>
+
+              <div class="signature-actions">
+                <button type="button" id="clear-signature-btn" class="btn btn-ghost">Effacer</button>
+                <button type="button" id="submit-signature-btn" class="btn btn-success">
+                  ✍️ Signer et soumettre
+                </button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ONGLET 2 : INSPECTEUR -->
+        <section id="panel-inspector" class="tab-panel" role="tabpanel">
+          <div class="inspector-top-grid">
+            <!-- Visionneuse 3D + Picking -->
+            <div class="card viewer-card">
+              <div class="card-header">
+                <div>
+                  <h2>Visionneuse 3D &amp; Picking (x, y, z)</h2>
+                  <p id="viewer-source-info" class="muted">Chargement du modèle 3D…</p>
+                </div>
+                <div class="viewer-toolbar">
+                  <button type="button" id="toggle-annotate-btn" class="btn btn-accent">
+                    📍 Mode Annoter en 3D : OFF
+                  </button>
+                  <button type="button" id="toggle-points-btn" class="btn btn-ghost" title="Basculer nuage / maillage">
+                    Nuage + Gabarit
+                  </button>
+                  <button type="button" id="reset-camera-btn" class="btn btn-ghost" title="Réinitialiser la caméra">
+                    ⟲ Vue initiale
+                  </button>
+                </div>
+              </div>
+
+              <div id="annotate-banner" class="annotate-banner hidden">
+                Mode annotation actif : cliquez n'importe où sur le véhicule 3D pour placer un marqueur (x, y, z).
+              </div>
+
+              <div id="viewer-container" class="viewer-container">
+                <div id="viewer-overlay-labels" class="viewer-labels"></div>
+                <div id="viewer-coords-hud" class="viewer-hud">Survolez le modèle 3D</div>
+              </div>
+
+              <!-- Mini-formulaire d'annotation 3D -->
+              <form id="annotation-form" class="annotation-form hidden">
+                <div class="annotation-form-head">
+                  <strong>Nouvelle annotation 3D</strong>
+                  <code id="ann-coords-display">x: 0.000, y: 0.000, z: 0.000</code>
+                </div>
+                <div class="annotation-form-grid">
+                  <label>
+                    <span>Zone concernée</span>
+                    <select id="ann-zone" required></select>
+                  </label>
+                  <label>
+                    <span>Statut</span>
+                    <select id="ann-statut" required>
+                      <option value="a_valider">À valider</option>
+                      <option value="valide">Valide</option>
+                      <option value="rejete">Rejeté</option>
+                    </select>
+                  </label>
+                </div>
+                <label class="full-col">
+                  <span>Commentaire d'inspection</span>
+                  <textarea id="ann-commentaire" rows="2" required placeholder="Ex. : Bruit de scan sur la fixation du rail arrière gauche, rescan demandé…"></textarea>
+                </label>
+                <div class="annotation-form-actions">
+                  <button type="button" id="cancel-annotation-btn" class="btn btn-ghost">Annuler</button>
+                  <button type="submit" id="save-annotation-btn" class="btn btn-primary">Enregistrer le marqueur 3D</button>
+                </div>
+              </form>
+
+              <!-- Liste des annotations 3D -->
+              <div class="annotations-list-wrap">
+                <div class="sub-header">
+                  <h3>Annotations 3D enregistrées (<span id="annotations-count">0</span>)</h3>
+                </div>
+                <div id="annotations-list" class="annotations-list"></div>
+              </div>
+            </div>
+
+            <!-- Traçabilité & Preuves -->
+            <div class="card trace-card">
+              <div class="card-header">
+                <div>
+                  <h2>Traçabilité &amp; Intégrité</h2>
+                  <p class="muted">Preuves cryptographiques et archive</p>
+                </div>
+                <button type="button" id="download-pdf-btn" class="btn btn-primary btn-sm">
+                  📄 Télécharger le rapport PDF
+                </button>
+              </div>
+
+              <div id="traceability-content" class="trace-content">
+                <p class="muted">Sélectionnez une session.</p>
+              </div>
+
+              <div class="audit-mini-wrap">
+                <h3>Journal d'audit récent (<code>logs_audit</code>)</h3>
+                <div id="audit-log-list" class="audit-list"></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Panneau de validation des 12 zones -->
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2>Validation inspecteur des 12 zones</h2>
+                <p class="muted">Mise à jour de <code>validation_zones</code> + écriture immuable dans <code>logs_audit</code></p>
+              </div>
+              <div class="inspector-verdict-actions">
+                <span id="insp-zones-summary" class="badge badge-neutral">0 validées · 0 rejetées</span>
+                <button type="button" id="validate-session-btn" class="btn btn-success btn-sm">✓ Valider la session</button>
+                <button type="button" id="reject-session-btn" class="btn btn-danger btn-sm">✕ Rejeter la session</button>
+              </div>
+            </div>
+            <div id="insp-zones-grid" class="insp-zones-grid"></div>
+          </div>
+
+          <!-- Tableau de conformité (mesures_conformite) -->
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2>Mesures réglementaires &amp; conformité (Arrêté du 23 août 2013)</h2>
+                <p class="muted">
+                  Seuils : pente ≤ 14.04° · seuil &lt; 320 mm · largeur rampe ≥ 730 mm · accès ≥ 125 cm · hauteur int. ≥ 135 cm
+                </p>
+              </div>
+              <button type="button" id="toggle-measure-form-btn" class="btn btn-primary btn-sm">
+                + Ajouter une mesure
+              </button>
+            </div>
+
+            <form id="measure-form" class="measure-form hidden">
+              <div class="measure-form-grid">
+                <label>
+                  <span>Protocole traitement</span>
+                  <select name="protocole_traitement" required>
+                    <option value="protocole_A_pro">Protocole A (Pro)</option>
+                    <option value="protocole_B_gratuit">Protocole B (Gratuit)</option>
+                    <option value="mesure_manuelle_temoin">Mesure manuelle témoin</option>
+                  </select>
+                </label>
+                <label>
+                  <span>Outil de mesure</span>
+                  <input type="text" name="outil_mesure" required placeholder="CloudCompare / Mètre laser" />
+                </label>
+                <label>
+                  <span>Durée traitement (min)</span>
+                  <input type="number" name="duree_traitement_min" min="0" step="1" placeholder="25" />
+                </label>
+                <label>
+                  <span>Pente rampe (°) [≤ 14.04]</span>
+                  <input type="number" name="pente_rampe_deg" step="0.01" placeholder="11.50" />
+                </label>
+                <label>
+                  <span>Hauteur seuil (mm) [&lt; 320]</span>
+                  <input type="number" name="hauteur_seuil_mm" step="0.1" placeholder="280" />
+                </label>
+                <label>
+                  <span>Largeur rampe (mm) [≥ 730]</span>
+                  <input type="number" name="largeur_rampe_mm" step="0.1" placeholder="810" />
+                </label>
+                <label>
+                  <span>Hauteur accès (cm) [≥ 125]</span>
+                  <input type="number" name="hauteur_acces_cm" step="0.1" placeholder="132" />
+                </label>
+                <label>
+                  <span>Hauteur intérieure (cm) [≥ 135]</span>
+                  <input type="number" name="hauteur_interieure_cm" step="0.1" placeholder="141" />
+                </label>
+                <label>
+                  <span>Écart vs manuel (mm)</span>
+                  <input type="number" name="ecart_vs_manuel_mm" step="0.01" placeholder="0.80" />
+                </label>
+                <label>
+                  <span>Gabarit PMR</span>
+                  <select name="gabarit_conforme">
+                    <option value="true">Conforme</option>
+                    <option value="false">Non conforme</option>
+                  </select>
+                </label>
+              </div>
+              <label class="full-col">
+                <span>Notes métrologiques</span>
+                <input type="text" name="notes" placeholder="Observations éventuelles…" />
+              </label>
+              <div class="annotation-form-actions">
+                <button type="button" id="cancel-measure-btn" class="btn btn-ghost">Annuler</button>
+                <button type="submit" class="btn btn-success">Enregistrer la mesure</button>
+              </div>
+            </form>
+
+            <div class="table-responsive">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Protocole / Outil</th>
+                    <th>Pente rampe<br /><small>≤ 14.04°</small></th>
+                    <th>Hauteur seuil<br /><small>&lt; 320 mm</small></th>
+                    <th>Largeur rampe<br /><small>≥ 730 mm</small></th>
+                    <th>Hauteur accès<br /><small>≥ 125 cm</small></th>
+                    <th>Hauteur int.<br /><small>≥ 135 cm</small></th>
+                    <th>Gabarit</th>
+                    <th>Écart manuel</th>
+                    <th>Verdict</th>
+                  </tr>
+                </thead>
+                <tbody id="measures-tbody">
+                  <tr>
+                    <td colspan="9" class="muted center">Chargement des mesures…</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+
+    <div id="toast-container" class="toast-container" aria-live="polite"></div>
+    <script src="./env-config.js"></script>
+    <script type="module" src="./src/main.js"></script>
+  </body>
+</html>

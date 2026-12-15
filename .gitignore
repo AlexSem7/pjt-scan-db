@@ -1,0 +1,27 @@
+# Variables d'environnement et secrets (ne jamais committer)
+.env
+.env.local
+.env.*.local
+web/.env
+web/env-config.js
+!.env.example
+!web/.env.example
+
+# Fichiers 3D / nuages de points / CAO (PJT SCAN)
+*.e57
+*.ply
+*.stl
+*.obj
+*.step
+*.iges
+potree_output/
+
+# Fichiers système et dépendances courants
+.DS_Store
+Thumbs.db
+node_modules/
+dist/
+__pycache__/
+*.pyc
+.venv/
+venv/
