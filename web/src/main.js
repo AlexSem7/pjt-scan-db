@@ -203,12 +203,25 @@ async function bootstrap() {
       })
       .join('');
 
+    const params = new URLSearchParams(window.location.search);
+    const urlSessionId = params.get('session');
+    const urlTab = params.get('tab');
+
     const savedSessionId = localStorage.getItem('pjt_scan_session_id');
     const selectedId =
-      state.sessions.some((s) => s.id === savedSessionId) ? savedSessionId : state.sessions[0].id;
+      (urlSessionId && state.sessions.some((s) => s.id === urlSessionId) && urlSessionId) ||
+      (savedSessionId && state.sessions.some((s) => s.id === savedSessionId) && savedSessionId) ||
+      state.sessions[0].id;
     sessionSelect.value = selectedId;
 
+    if (urlTab === 'inspector' || urlTab === 'operator') {
+      setActiveTab(urlTab);
+    }
+
     await loadSessionDetails(selectedId);
+    if (state.activeTab === 'inspector') {
+      inspectorView.onTabActivated();
+    }
   } catch (err) {
     showAlert(`Impossible de se connecter à Supabase : ${err.message}`);
   }

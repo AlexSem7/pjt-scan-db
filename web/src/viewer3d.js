@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { STLLoader } from 'three/addons/loaders/STLLoader.js';
 
 const PIN_COLORS = {
   valide: 0x10b981,
@@ -8,10 +9,12 @@ const PIN_COLORS = {
 };
 
 /**
- * Visionneuse 3D PJT SCAN (Potree 1.7 / Three.js) :
- * - Tente de charger un nuage Potree depuis `fichiers_3d.url_stockage_web` (cloud.js).
- * - Bascule automatiquement sur un gabarit 3D Renault Trafic PMR + rampe arrière
- *   (maillage + nuage de points synthétique) si `cloud.js` est absent ou factice.
+ * Visionneuse 3D PJT SCAN (Potree 1.7 / STLLoader / Three.js) :
+ * - Charge Potree si `url_stockage_web` / `url_r2` pointe vers un export Potree valide.
+ * - Charge un `.stl` distant si l'URL pointe vers un `.stl`, OU un `.stl` local via
+ *   `loadLocalStlFile(file)` (100 % navigateur, sans aucun upload).
+ * - Bascule automatiquement sur une scène 3D interactive Three.js (gabarit cliquable)
+ *   si le fichier est un `.stl` non hébergé en web (ex: 106,56 Mo) ou si aucun Potree n'existe.
  * - Gère le picking (x, y, z) par raycasting et l'affichage des marqueurs `annotations_3d`.
  */
 export class ScanViewer3D {
@@ -32,11 +35,14 @@ export class ScanViewer3D {
     this.previewPin = null;
     this.annotations = [];
     this.markerEntries = [];
+    this.defaultCameraPos = new THREE.Vector3(4.8, 3.1, 4.9);
+    this.defaultTarget = new THREE.Vector3(-0.3, 0.9, 0);
 
     this._pointerDownPos = null;
     this._raycaster = new THREE.Raycaster();
     this._raycaster.params.Points.threshold = 0.08;
     this._mouse = new THREE.Vector2();
+    this._stlLoader = new STLLoader();
 
     this._initScene();
     this._bindEvents();
@@ -50,8 +56,8 @@ export class ScanViewer3D {
     const width = Math.max(this.container.clientWidth, 320);
     const height = Math.max(this.container.clientHeight, 320);
 
-    this.camera = new THREE.PerspectiveCamera(45, width / height, 0.05, 120);
-    this.camera.position.set(4.8, 3.1, 4.9);
+    this.camera = new THREE.PerspectiveCamera(45, width / height, 0.02, 500);
+    this.camera.position.copy(this.defaultCameraPos);
 
     this.renderer = new THREE.WebGLRenderer({ antialias: true });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
@@ -61,17 +67,19 @@ export class ScanViewer3D {
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.enableDamping = true;
     this.controls.dampingFactor = 0.08;
-    this.controls.target.set(-0.3, 0.9, 0);
-    this.controls.maxDistance = 24;
-    this.controls.minDistance = 0.7;
+    this.controls.target.copy(this.defaultTarget);
+    this.controls.maxDistance = 120;
+    this.controls.minDistance = 0.3;
 
     // Éclairage atelier métrologie
-    const ambient = new THREE.AmbientLight(0xdbeafe, 0.85);
+    const ambient = new THREE.AmbientLight(0xdbeafe, 0.9);
     const keyLight = new THREE.DirectionalLight(0xffffff, 1.15);
     keyLight.position.set(6, 9, 6);
-    const fillLight = new THREE.DirectionalLight(0x38bdf8, 0.5);
+    const fillLight = new THREE.DirectionalLight(0x38bdf8, 0.55);
     fillLight.position.set(-7, 4, -5);
-    this.scene.add(ambient, keyLight, fillLight);
+    const backLight = new THREE.DirectionalLight(0xe2e8f0, 0.35);
+    backLight.position.set(0, -4, -6);
+    this.scene.add(ambient, keyLight, fillLight, backLight);
 
     // Sol métrologie (grille 12 m x 12 m) + repère XYZ
     const grid = new THREE.GridHelper(12, 24, 0x1e3a5f, 0x132036);
@@ -105,7 +113,7 @@ export class ScanViewer3D {
         this.hudEl.textContent = `X: ${x.toFixed(3)} m  |  Y: ${y.toFixed(3)} m  |  Z: ${z.toFixed(3)} m`;
       } else {
         this.hudEl.textContent = this.annotateMode
-          ? 'Cliquez sur le véhicule 3D pour placer un marqueur'
+          ? 'Cliquez sur le modèle 3D pour placer un marqueur (x, y, z)'
           : 'Glisser : tourner · Molette : zoom · Clic droit : déplacer';
       }
     });
@@ -193,8 +201,8 @@ export class ScanViewer3D {
   }
 
   resetCamera() {
-    this.camera.position.set(4.8, 3.1, 4.9);
-    this.controls.target.set(-0.3, 0.9, 0);
+    this.camera.position.copy(this.defaultCameraPos);
+    this.controls.target.copy(this.defaultTarget);
     this.controls.update();
   }
 
@@ -204,53 +212,195 @@ export class ScanViewer3D {
     this.controls.update();
   }
 
+  _fitCameraToObject(object3d) {
+    const box = new THREE.Box3().setFromObject(object3d);
+    if (box.isEmpty()) return;
+
+    const size = box.getSize(new THREE.Vector3());
+    const center = box.getCenter(new THREE.Vector3());
+    const maxDim = Math.max(size.x, size.y, size.z, 0.5);
+    const dist = maxDim * 1.65;
+
+    this.defaultTarget.copy(center);
+    this.defaultCameraPos.set(center.x + dist * 0.78, center.y + dist * 0.52, center.z + dist * 0.82);
+    this.controls.maxDistance = Math.max(30, maxDim * 8);
+    this.resetCamera();
+  }
+
   /**
-   * Charge le nuage Potree depuis `urlStockageWeb` si c'est un vrai export Potree 1.7,
-   * sinon bascule automatiquement sur le Renault Trafic PMR interactif Three.js.
+   * Charge le modèle 3D le plus adapté depuis les entrées `fichiers_3d` de la session :
+   * 1. Export Potree (`url_stockage_web` / `url_r2` -> cloud.js / metadata.json)
+   * 2. Maillage STL distant si hébergé sur une URL web accessible
+   * 3. Fallback automatique interactif Three.js (gabarit cliquable)
    */
-  async loadFromPotreeUrl(urlStockageWeb) {
+  async loadFromSessionFiles(fichiers = [], rawFileName = null) {
     this._clearModel();
 
-    if (urlStockageWeb) {
+    const potreeFile = fichiers.find(
+      (f) => f.type_fichier === 'potree_web' && (f.url_stockage_web || f.url_r2)
+    );
+    const potreeUrl = potreeFile ? potreeFile.url_stockage_web || potreeFile.url_r2 : null;
+
+    if (potreeUrl) {
+      const potreeResult = await this._tryLoadPotreeUrl(potreeUrl);
+      if (potreeResult) return potreeResult;
+    }
+
+    const stlFile = fichiers.find(
+      (f) =>
+        (String(f.format || '').toUpperCase() === 'STL' ||
+          String(f.url_stockage_web || f.url_r2 || '').toLowerCase().endsWith('.stl'))
+    );
+    const stlUrl = stlFile ? stlFile.url_stockage_web || stlFile.url_r2 : null;
+
+    if (stlUrl && /^https?:\/\//i.test(stlUrl)) {
       try {
-        const res = await fetch(urlStockageWeb, { cache: 'no-store' });
+        const res = await fetch(stlUrl, { cache: 'no-store' });
         if (res.ok) {
-          const meta = await res.json();
-          const pointsCount = Number(meta.points || 0);
-          const isRealPotree =
-            pointsCount > 1000 &&
-            meta.boundingBox &&
-            Array.isArray(meta.pointAttributes) &&
-            meta.octreeDir;
-
-          if (isRealPotree) {
-            const loaded = await this._tryLoadPotreeRootBin(urlStockageWeb, meta);
-            if (loaded) {
-              return {
-                mode: 'potree',
-                message: `Nuage Potree chargé (${loaded.toLocaleString('fr-FR')} points) depuis Supabase Storage`,
-              };
-            }
-          }
-
-          this._buildRenaultTraficFallback();
-          return {
-            mode: 'fallback_mock',
-            message:
-              'cloud.js de test détecté (nuage factice) — Fallback actif : Renault Trafic PMR + rampe 3D interactive (Three.js)',
-          };
+          const buffer = await res.arrayBuffer();
+          const label = rawFileName || stlUrl.split('/').pop() || 'scan.stl';
+          return this._mountStlBuffer(buffer, label, 'distant');
         }
       } catch {
-        // Fallback silencieux sur le modèle Three.js
+        // Fallback propre sur la scène 3D interactive
       }
     }
 
     this._buildRenaultTraficFallback();
+    this.defaultTarget.set(-0.3, 0.9, 0);
+    this.defaultCameraPos.set(4.8, 3.1, 4.9);
+    this.resetCamera();
+
+    if (stlFile) {
+      const fileLabel = rawFileName || `fichier ${stlFile.format}`;
+      const sizeStr = stlFile.taille_mo != null ? `${stlFile.taille_mo} Mo` : 'taille inconnue';
+      return {
+        mode: 'fallback_stl',
+        message:
+          `Maillage STL détecté (${fileLabel} · ${sizeStr}, non hébergé en web) — ` +
+          'Scène 3D interactive de secours active. Utilisez « 📂 Charger un .stl local » pour inspecter votre maillage STL directement.',
+      };
+    }
+
+    if (potreeUrl) {
+      return {
+        mode: 'fallback_mock',
+        message:
+          'cloud.js de test détecté (nuage factice) — Fallback actif : Renault Trafic PMR + rampe 3D interactive (Three.js)',
+      };
+    }
+
     return {
       mode: 'fallback_empty',
       message:
-        'Aucun nuage Potree réel lié — Scène 3D interactive Renault Trafic PMR + rampe active (Three.js)',
+        'Aucun dossier Potree ou STL web lié — Scène 3D interactive de secours active (Three.js)',
     };
+  }
+
+  /**
+   * Charge directement un fichier `.stl` sélectionné localement par l'inspecteur (0 upload).
+   */
+  async loadLocalStlFile(file) {
+    if (!file) throw new Error('Aucun fichier sélectionné.');
+    const buffer = await file.arrayBuffer();
+    this._clearModel();
+    return this._mountStlBuffer(buffer, file.name, 'local');
+  }
+
+  _mountStlBuffer(arrayBuffer, filename, originLabel) {
+    const geometry = this._stlLoader.parse(arrayBuffer);
+    geometry.computeVertexNormals();
+    geometry.computeBoundingBox();
+
+    const bbox = geometry.boundingBox;
+    const rawSize = bbox.getSize(new THREE.Vector3());
+    const maxDim = Math.max(rawSize.x, rawSize.y, rawSize.z, 1e-6);
+
+    // Si le STL est en millimètres (dimensions > 25), on convertit en mètres (x 0.001)
+    let scaleFactor = 1;
+    let unitNote = 'm';
+    if (maxDim > 25) {
+      scaleFactor = 0.001;
+      unitNote = 'mm → m';
+      geometry.scale(scaleFactor, scaleFactor, scaleFactor);
+      geometry.computeBoundingBox();
+    }
+
+    const centeredBox = geometry.boundingBox;
+    const center = centeredBox.getCenter(new THREE.Vector3());
+    geometry.translate(-center.x, -centeredBox.min.y, -center.z);
+    geometry.computeBoundingBox();
+
+    const meshGroup = new THREE.Group();
+    const stlMat = new THREE.MeshStandardMaterial({
+      color: 0x38bdf8,
+      metalness: 0.22,
+      roughness: 0.48,
+      side: THREE.DoubleSide,
+    });
+    const mesh = new THREE.Mesh(geometry, stlMat);
+    meshGroup.add(mesh);
+    this.pickableMeshes.push(mesh);
+
+    // Sous-échantillonnage léger en nuage de points pour le mode "Nuage" (max 45 000 pts)
+    const posAttr = geometry.getAttribute('position');
+    if (posAttr && posAttr.count > 0) {
+      const step = Math.max(1, Math.floor(posAttr.count / 45000));
+      const sampled = [];
+      for (let i = 0; i < posAttr.count; i += step) {
+        sampled.push(posAttr.getX(i), posAttr.getY(i), posAttr.getZ(i));
+      }
+      const ptGeo = new THREE.BufferGeometry();
+      ptGeo.setAttribute('position', new THREE.Float32BufferAttribute(sampled, 3));
+      const ptMat = new THREE.PointsMaterial({
+        color: 0x7dd3fc,
+        size: 0.018,
+        transparent: true,
+        opacity: 0.85,
+      });
+      this.pointCloudObj = new THREE.Points(ptGeo, ptMat);
+      this.modelGroup.add(this.pointCloudObj);
+    }
+
+    this.meshGroupObj = meshGroup;
+    this.modelGroup.add(this.meshGroupObj);
+    this._applyDisplayMode();
+    this._fitCameraToObject(mesh);
+
+    const triCount = Math.floor((posAttr?.count || 0) / 3);
+    const finalSize = geometry.boundingBox.getSize(new THREE.Vector3());
+    return {
+      mode: originLabel === 'local' ? 'stl_local' : 'stl_remote',
+      triangles: triCount,
+      message:
+        `Maillage STL ${originLabel} chargé : ${filename} ` +
+        `(${triCount.toLocaleString('fr-FR')} triangles · ${finalSize.x.toFixed(2)}×${finalSize.y.toFixed(2)}×${finalSize.z.toFixed(2)} m [${unitNote}])`,
+    };
+  }
+
+  async _tryLoadPotreeUrl(urlStockageWeb) {
+    try {
+      const res = await fetch(urlStockageWeb, { cache: 'no-store' });
+      if (!res.ok) return null;
+      const meta = await res.json();
+      const pointsCount = Number(meta.points || 0);
+      const isRealPotree =
+        pointsCount > 1000 &&
+        meta.boundingBox &&
+        Array.isArray(meta.pointAttributes) &&
+        meta.octreeDir;
+
+      if (!isRealPotree) return null;
+
+      const loaded = await this._tryLoadPotreeRootBin(urlStockageWeb, meta);
+      if (!loaded) return null;
+      return {
+        mode: 'potree',
+        message: `Nuage Potree chargé (${loaded.toLocaleString('fr-FR')} points) depuis Supabase Storage`,
+      };
+    } catch {
+      return null;
+    }
   }
 
   async _tryLoadPotreeRootBin(cloudJsUrl, meta) {
@@ -271,7 +421,6 @@ export class ScanViewer3D {
       const bb = meta.boundingBox;
       const cx = (bb.lx + bb.ux) / 2;
       const cy = bb.ly;
-      const cz = (bb.lz + bb.uz) / 2;
 
       const positions = new Float32Array(count * 3);
       const colors = new Float32Array(count * 3);
@@ -309,6 +458,7 @@ export class ScanViewer3D {
       this.pointCloudObj = new THREE.Points(geom, mat);
       this.modelGroup.add(this.pointCloudObj);
       this._applyDisplayMode();
+      this._fitCameraToObject(this.pointCloudObj);
       return count;
     } catch {
       return 0;
@@ -318,6 +468,11 @@ export class ScanViewer3D {
   _clearModel() {
     while (this.modelGroup.children.length > 0) {
       const child = this.modelGroup.children[0];
+      child.traverse?.((obj) => {
+        obj.geometry?.dispose?.();
+        if (Array.isArray(obj.material)) obj.material.forEach((m) => m.dispose?.());
+        else obj.material?.dispose?.();
+      });
       this.modelGroup.remove(child);
     }
     this.pickableMeshes = [];
@@ -375,22 +530,18 @@ export class ScanViewer3D {
     });
     const wheelMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.9 });
 
-    // 1. Plancher abaissé TPMR (décaissement central + arrière)
     const floor = new THREE.Mesh(new THREE.BoxGeometry(4.3, 0.08, 1.84), floorMat);
     floor.position.set(0.05, 0.30, 0);
     registerMesh(floor);
 
-    // 2. Capot / Bloc avant (X: +1.65 -> +2.45)
     const hood = new THREE.Mesh(new THREE.BoxGeometry(0.88, 0.82, 1.88), bodyMat);
     hood.position.set(2.02, 0.78, 0);
     registerMesh(hood);
 
-    // 3. Pare-brise incliné / cabine avant
     const cabin = new THREE.Mesh(new THREE.BoxGeometry(1.15, 1.48, 1.90), cabinMat);
     cabin.position.set(1.05, 1.16, 0);
     registerMesh(cabin);
 
-    // 4. Caisse arrière / cellule passagers PMR (ouverte à l'arrière pour voir l'intérieur)
     const leftWall = new THREE.Mesh(new THREE.BoxGeometry(2.65, 1.54, 0.07), bodyMat);
     leftWall.position.set(-0.82, 1.15, -0.92);
     registerMesh(leftWall);
@@ -403,26 +554,22 @@ export class ScanViewer3D {
     roof.position.set(-0.22, 1.92, 0);
     registerMesh(roof);
 
-    // 5. Hayon arrière ouvert vers le haut
     const tailgate = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.06, 1.72), cabinMat);
     tailgate.position.set(-2.66, 2.02, 0);
     tailgate.rotation.z = -0.14;
     registerMesh(tailgate);
 
-    // 6. Rampe d'accès PMR déployée (largeur 0.84 m >= 730 mm, longueur 1.35 m, pente ~11.5° <= 14.04°)
     const ramp = new THREE.Mesh(new THREE.BoxGeometry(1.38, 0.04, 0.84), rampMat);
     ramp.position.set(-2.76, 0.16, 0);
     ramp.rotation.z = 0.20;
     registerMesh(ramp);
 
-    // 7. Rails & points d'ancrage fauteuil roulant (zone haute_critique : int_vis_dessous_sieges)
     for (const zOff of [-0.32, 0.32]) {
       const rail = new THREE.Mesh(new THREE.BoxGeometry(1.65, 0.04, 0.07), criticalMat);
       rail.position.set(-0.75, 0.36, zOff);
       registerMesh(rail);
     }
 
-    // 8. Gabarit volume fauteuil PMR (filaire cyan indicatif)
     const pmrBox = new THREE.LineSegments(
       new THREE.EdgesGeometry(new THREE.BoxGeometry(1.20, 1.35, 0.75)),
       new THREE.LineBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.7 })
@@ -430,14 +577,12 @@ export class ScanViewer3D {
     pmrBox.position.set(-0.85, 1.03, 0);
     meshGroup.add(pmrBox);
 
-    // 9. Seuils de portes latérales (haute_critique)
     for (const zSide of [-0.94, 0.94]) {
       const sill = new THREE.Mesh(new THREE.BoxGeometry(1.25, 0.06, 0.10), criticalMat);
       sill.position.set(0.05, 0.33, zSide);
       registerMesh(sill);
     }
 
-    // 10. 4 Roues (empattement ~3.10 m)
     const wheelGeo = new THREE.CylinderGeometry(0.34, 0.34, 0.22, 24);
     wheelGeo.rotateX(Math.PI / 2);
     for (const [wx, wz] of [
@@ -451,7 +596,6 @@ export class ScanViewer3D {
       registerMesh(wheel);
     }
 
-    // Arêtes propres du véhicule pour lisibilité métrologie
     const hullEdges = new THREE.LineSegments(
       new THREE.EdgesGeometry(new THREE.BoxGeometry(3.85, 1.56, 1.90)),
       new THREE.LineBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.4 })
@@ -459,7 +603,6 @@ export class ScanViewer3D {
     hullEdges.position.set(-0.22, 1.15, 0);
     meshGroup.add(hullEdges);
 
-    // 11. Nuage de points synthétique (~8 500 points) recouvrant carrosserie + plancher + rampe
     const pts = [];
     const cols = [];
     let seed = 421337;
@@ -472,7 +615,6 @@ export class ScanViewer3D {
       cols.push(r, g, b);
     };
 
-    // Parois gauche / droite & toit (densité basse/standard)
     for (let i = 0; i < 2400; i++) {
       const x = -2.14 + rand() * 3.85;
       const y = 0.36 + rand() * 1.56;
@@ -484,13 +626,11 @@ export class ScanViewer3D {
       const z = -0.95 + rand() * 1.9;
       pushPoint(x, 1.94, z, 0.52, 0.68, 0.86);
     }
-    // Avant / capot
     for (let i = 0; i < 900; i++) {
       const y = 0.36 + rand() * 0.86;
       const z = -0.94 + rand() * 1.88;
       pushPoint(2.46, y, z, 0.45, 0.75, 0.98);
     }
-    // Plancher intérieur + rails (haute densité critique)
     for (let i = 0; i < 2200; i++) {
       const x = -2.1 + rand() * 3.6;
       const z = -0.88 + rand() * 1.76;
@@ -501,7 +641,6 @@ export class ScanViewer3D {
         pushPoint(x, 0.34, z, 0.62, 0.78, 0.92);
       }
     }
-    // Rampe PMR arrière (haute densité critique - vert émeraude)
     for (let i = 0; i < 1800; i++) {
       const t = rand();
       const x = -2.1 - t * 1.35;

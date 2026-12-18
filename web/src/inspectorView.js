@@ -23,6 +23,7 @@ export class InspectorView {
 
     this.viewerSourceInfo = document.getElementById('viewer-source-info');
     this.toggleAnnotateBtn = document.getElementById('toggle-annotate-btn');
+    this.localStlInput = document.getElementById('local-stl-input');
     this.togglePointsBtn = document.getElementById('toggle-points-btn');
     this.resetCameraBtn = document.getElementById('reset-camera-btn');
     this.annotateBanner = document.getElementById('annotate-banner');
@@ -104,6 +105,22 @@ export class InspectorView {
 
     this.resetCameraBtn.addEventListener('click', () => this.viewer.resetCamera());
 
+    this.localStlInput?.addEventListener('change', async (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      this.viewerSourceInfo.textContent = `Chargement du fichier STL local (${file.name}, ${(file.size / (1024 * 1024)).toFixed(2)} Mo)…`;
+      try {
+        const info = await this.viewer.loadLocalStlFile(file);
+        this.viewerSourceInfo.textContent = info.message;
+        this.showToast(`Maillage STL chargé : ${file.name}`, 'success');
+      } catch (err) {
+        this.viewerSourceInfo.textContent = `Erreur lecture STL (${file.name}) : ${err.message}`;
+        this.showToast(`Impossible de lire le STL : ${err.message}`, 'error');
+      } finally {
+        e.target.value = '';
+      }
+    });
+
     this.cancelAnnBtn.addEventListener('click', () => {
       this.pendingCoords = null;
       this.annotationForm.classList.add('hidden');
@@ -161,21 +178,24 @@ export class InspectorView {
   async render() {
     const { session, zones, fichiers, annotations, mesures, logs, usersById } = this.getState();
 
-    // Charge le nuage 3D uniquement si la session ou l'URL Potree a changé
-    const potreeFile = (fichiers || []).find(
-      (f) => f.type_fichier === 'potree_web' && f.url_stockage_web
-    );
-    const loadKey = `${session?.id || ''}::${potreeFile?.url_stockage_web || ''}`;
+    const uploadBrutLog = (logs || []).find((l) => l.action === 'UPLOAD_BRUT');
+    const rawFileName = uploadBrutLog?.details?.fichier_brut || null;
+
+    // Recharge la scène 3D uniquement si la session ou la liste des fichiers change
+    const filesSig = (fichiers || [])
+      .map((f) => `${f.id}:${f.url_stockage_web || f.url_r2 || ''}`)
+      .join('|');
+    const loadKey = `${session?.id || ''}::${filesSig}`;
     if (loadKey !== this.lastLoadedPotreeKey) {
       this.lastLoadedPotreeKey = loadKey;
       this.viewerSourceInfo.textContent = 'Chargement de la scène 3D…';
-      const info = await this.viewer.loadFromPotreeUrl(potreeFile?.url_stockage_web || null);
+      const info = await this.viewer.loadFromSessionFiles(fichiers || [], rawFileName);
       this.viewerSourceInfo.textContent = info.message;
     }
 
     this.viewer.setAnnotations(annotations || []);
     this._renderAnnotationsList(annotations || [], usersById || {});
-    this._renderTraceability(session, fichiers || [], usersById || {});
+    this._renderTraceability(session, fichiers || [], logs || [], usersById || {});
     this._renderAuditLogs(logs || [], usersById || {});
     this._renderInspectorZones(zones || []);
     this._renderMeasures(mesures || []);
@@ -297,15 +317,21 @@ export class InspectorView {
 
   /* ---------------- Traçabilité & Journal d'audit ---------------- */
 
-  _renderTraceability(session, fichiers, usersById) {
+  _renderTraceability(session, fichiers, logs, usersById) {
     if (!session) {
       this.traceContentEl.innerHTML = '<p class="muted">Aucune session sélectionnée.</p>';
       return;
     }
 
     const operateur = usersById[session.operateur_id];
-    const rawFile = fichiers.find((f) => f.type_fichier === 'nuage_brut' || f.type_fichier === 'maillage');
+    const inspecteur = usersById[session.inspecteur_id];
+    const statusMeta = STATUS_META[session.statut] || { label: session.statut || '—', className: 'badge-neutral' };
+    const rawFile =
+      fichiers.find((f) => f.type_fichier === 'nuage_brut' || f.type_fichier === 'maillage') ||
+      fichiers[0];
     const potreeFile = fichiers.find((f) => f.type_fichier === 'potree_web');
+    const uploadBrutLog = logs.find((l) => l.action === 'UPLOAD_BRUT');
+    const rawFileName = uploadBrutLog?.details?.fichier_brut || null;
 
     const driveValue = rawFile?.url_archive_drive;
     const driveHtml = driveValue
@@ -314,16 +340,33 @@ export class InspectorView {
         : `<code>${escapeHtml(driveValue)}</code>`
       : '<span class="muted">Non archivé sur Drive (--skip-drive ou en attente)</span>';
 
-    const potreeHtml = potreeFile?.url_stockage_web
-      ? `<a href="${escapeHtml(potreeFile.url_stockage_web)}" target="_blank" rel="noopener" style="color:#38bdf8;word-break:break-all;">${escapeHtml(potreeFile.url_stockage_web)}</a>`
-      : '<span class="muted">Aucun export Potree web lié</span>';
+    const potreeUrl = potreeFile?.url_stockage_web || potreeFile?.url_r2 || null;
+    const potreeHtml = potreeUrl
+      ? `<a href="${escapeHtml(potreeUrl)}" target="_blank" rel="noopener" style="color:#38bdf8;word-break:break-all;">${escapeHtml(potreeUrl)}</a>`
+      : '<span class="muted">Aucun dossier Potree web lié (fallback 3D / STL local actif)</span>';
+
+    const uploadBrutHtml = uploadBrutLog
+      ? `<div><strong>${escapeHtml(uploadBrutLog.details?.fichier_brut || 'Fichier brut')}</strong> · ${formatDateTime(uploadBrutLog.created_at)}</div>
+         <div class="muted">Par ${escapeHtml(usersById[uploadBrutLog.utilisateur_id]?.nom || operateur?.nom || 'Opérateur')} · ${escapeHtml(uploadBrutLog.details?.format || rawFile?.format || '')} (${uploadBrutLog.details?.taille_mo ?? rawFile?.taille_mo ?? '—'} Mo) · skip_drive=${String(Boolean(uploadBrutLog.details?.skip_drive))}</div>`
+      : '<span class="muted">Aucune trace UPLOAD_BRUT enregistrée.</span>';
 
     this.traceContentEl.innerHTML = `
       <div class="trace-row">
-        <label>Opérateur &amp; Matériel</label>
+        <label>Session &amp; Statut</label>
+        <div class="value" style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;">
+          <div>
+            <strong>${escapeHtml(session.nom_test)}</strong>
+            <div class="muted"><code>${escapeHtml(session.id)}</code></div>
+          </div>
+          <span class="badge ${statusMeta.className}">${escapeHtml(statusMeta.label)}</span>
+        </div>
+      </div>
+
+      <div class="trace-row">
+        <label>Opérateur, Inspecteur &amp; Matériel</label>
         <div class="value">
-          <strong>${escapeHtml(operateur?.nom || 'Inconnu')}</strong>
-          ${operateur?.organisme ? `<span class="muted">(${escapeHtml(operateur.organisme)})</span>` : ''}
+          <div>Opérateur : <strong>${escapeHtml(operateur?.nom || 'Inconnu')}</strong> ${operateur?.organisme ? `<span class="muted">(${escapeHtml(operateur.organisme)})</span>` : ''}</div>
+          <div>Inspecteur : <strong>${escapeHtml(inspecteur?.nom || 'Non affecté')}</strong> ${inspecteur?.organisme ? `<span class="muted">(${escapeHtml(inspecteur.organisme)})</span>` : ''}</div>
           <div class="muted">${escapeHtml(session.materiel_utilise)} · <code>${escapeHtml(session.protocole_scan)}</code></div>
         </div>
       </div>
@@ -341,7 +384,7 @@ export class InspectorView {
       </div>
 
       <div class="trace-row">
-        <label>Empreinte SHA-256 du fichier brut ${rawFile ? `(${escapeHtml(rawFile.format)} · ${rawFile.taille_mo ?? '—'} Mo)` : ''}</label>
+        <label>Empreinte SHA-256 ${rawFile ? `(${rawFileName ? `${escapeHtml(rawFileName)} · ` : ''}${escapeHtml(rawFile.format)} · ${rawFile.taille_mo ?? '—'} Mo)` : ''}</label>
         <div class="hash-box">
           ${
             rawFile?.hash_sha256
@@ -350,6 +393,12 @@ export class InspectorView {
               : '<span class="muted">Aucun fichier brut enregistré dans fichiers_3d.</span>'
           }
         </div>
+        ${rawFile ? `<div class="muted" style="margin-top:4px;">ID <code>${escapeHtml(rawFile.id)}</code> · ${escapeHtml(rawFile.type_fichier)} · v${rawFile.version ?? 1}</div>` : ''}
+      </div>
+
+      <div class="trace-row">
+        <label>Trace UPLOAD_BRUT (logs_audit)</label>
+        <div class="value">${uploadBrutHtml}</div>
       </div>
 
       <div class="trace-row">
