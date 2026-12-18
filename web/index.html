@@ -52,6 +52,10 @@
             <span id="session-status-badge" class="badge badge-neutral">—</span>
           </div>
 
+          <button id="new-scan-btn" type="button" class="btn btn-primary" title="Créer une nouvelle session de scan">
+            + Nouveau scan
+          </button>
+
           <button id="refresh-btn" type="button" class="btn btn-ghost" title="Actualiser les données Supabase">
             ↻ Actualiser
           </button>
@@ -84,10 +88,15 @@
                   <h2>Checklist des 12 zones de scan</h2>
                   <p class="muted">Synchronisation temps réel avec <code>validation_zones</code></p>
                 </div>
-                <div class="progress-pill">
-                  <span id="op-zones-count">0 / 12</span>
-                  <div class="progress-mini">
-                    <div id="op-zones-bar" class="progress-mini-fill" style="width: 0%"></div>
+                <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+                  <button id="op-new-scan-btn" type="button" class="btn btn-primary btn-sm">
+                    + Nouveau scan
+                  </button>
+                  <div class="progress-pill">
+                    <span id="op-zones-count">0 / 12</span>
+                    <div class="progress-mini">
+                      <div id="op-zones-bar" class="progress-mini-fill" style="width: 0%"></div>
+                    </div>
                   </div>
                 </div>
               </div>
@@ -398,6 +407,106 @@
           </div>
         </section>
       </main>
+    </div>
+
+    <!-- MODALE : NOUVEAU SCAN (Véhicule existant ou nouveau + Session) -->
+    <div id="new-scan-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="new-scan-modal-title">
+      <div class="modal-dialog">
+        <div class="modal-header">
+          <div>
+            <h2 id="new-scan-modal-title">Nouvelle session de scan 3D</h2>
+            <p class="muted">Crée la session dans <code>sessions_scan</code> et génère automatiquement les 12 zones.</p>
+          </div>
+          <button type="button" id="close-new-scan-modal" class="btn btn-ghost btn-sm" aria-label="Fermer">✕</button>
+        </div>
+
+        <form id="new-scan-form" class="modal-form">
+          <div id="new-scan-error" class="alert hidden" role="alert"></div>
+
+          <fieldset class="modal-section">
+            <legend>1. Véhicule PMR</legend>
+            <div class="mode-switch" role="radiogroup" aria-label="Choix du véhicule">
+              <label class="mode-option">
+                <input type="radio" name="vehicle_mode" value="existing" checked />
+                <span>Véhicule existant</span>
+              </label>
+              <label class="mode-option">
+                <input type="radio" name="vehicle_mode" value="new" />
+                <span>+ Nouveau véhicule</span>
+              </label>
+            </div>
+
+            <div id="existing-vehicle-fields">
+              <label class="form-field">
+                <span>Véhicule *</span>
+                <select id="ns-vehicule-id" name="vehicule_id"></select>
+              </label>
+            </div>
+
+            <div id="new-vehicle-fields" class="hidden">
+              <div class="modal-grid">
+                <label class="form-field">
+                  <span>Code dossier * (unique)</span>
+                  <input type="text" id="ns-code-dossier" name="code_dossier" maxlength="30" placeholder="ex: TRAFIC_002" />
+                </label>
+                <label class="form-field">
+                  <span>Modèle *</span>
+                  <input type="text" id="ns-modele" name="modele" maxlength="100" placeholder="ex: Renault Trafic TPMR" />
+                </label>
+                <label class="form-field">
+                  <span>Immatriculation (optionnel)</span>
+                  <input type="text" id="ns-immatriculation" name="immatriculation" maxlength="20" placeholder="ex: AB-123-CD" />
+                </label>
+                <label class="form-field">
+                  <span>VIN (optionnel, unique)</span>
+                  <input type="text" id="ns-vin" name="vin" maxlength="50" placeholder="ex: VF1FL000000000002" />
+                </label>
+              </div>
+              <p class="muted" style="margin:6px 0 0;">
+                Valeurs réglementaires par défaut appliquées : <code>VASP</code> · <code>HANDICAP</code> · <code>M1</code>
+              </p>
+            </div>
+          </fieldset>
+
+          <fieldset class="modal-section">
+            <legend>2. Paramètres de la session</legend>
+            <div class="modal-grid">
+              <label class="form-field">
+                <span>Nom du test *</span>
+                <input type="text" id="ns-nom-test" name="nom_test" maxlength="80" required placeholder="ex: TEST_02_J1A_PROTO_A_INT" />
+              </label>
+              <label class="form-field">
+                <span>Protocole de scan *</span>
+                <select id="ns-protocole-scan" name="protocole_scan" required>
+                  <option value="protocole_A_scanner">protocole_A_scanner</option>
+                  <option value="protocole_B_photogrammetrie">protocole_B_photogrammetrie</option>
+                  <option value="protocole_B_lidar_fixe">protocole_B_lidar_fixe</option>
+                  <option value="entrainement_lidar">entrainement_lidar</option>
+                </select>
+              </label>
+              <label class="form-field">
+                <span>Matériel utilisé *</span>
+                <input type="text" id="ns-materiel" name="materiel_utilise" maxlength="100" required placeholder="ex: EinScan HX, EINSTAR, BLK360, Polycam" />
+              </label>
+              <label class="form-field">
+                <span>Opérateur * (role = operateur)</span>
+                <select id="ns-operateur-id" name="operateur_id" required></select>
+              </label>
+              <label class="form-field full-col">
+                <span>Inspecteur (role = inspecteur)</span>
+                <select id="ns-inspecteur-id" name="inspecteur_id"></select>
+              </label>
+            </div>
+          </fieldset>
+
+          <div class="modal-actions">
+            <button type="button" id="cancel-new-scan-btn" class="btn btn-ghost">Annuler</button>
+            <button type="submit" id="submit-new-scan-btn" class="btn btn-success">
+              ✓ Créer la session de scan
+            </button>
+          </div>
+        </form>
+      </div>
     </div>
 
     <div id="toast-container" class="toast-container" aria-live="polite"></div>

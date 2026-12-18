@@ -1,5 +1,6 @@
 import { STATUS_META, escapeHtml } from './constants.js';
 import { InspectorView } from './inspectorView.js';
+import { NewScanModal } from './newScanModal.js';
 import { OperatorView } from './operatorView.js';
 import { supabase } from './supabaseClient.js';
 
@@ -51,6 +52,16 @@ const operatorView = new OperatorView({
 const inspectorView = new InspectorView({
   getState: () => state,
   onDataChanged: async (opts) => loadSessionDetails(state.session?.id, opts),
+  showToast,
+});
+
+new NewScanModal({
+  getState: () => state,
+  onSessionCreated: async (newSessionId) => {
+    localStorage.setItem('pjt_scan_session_id', newSessionId);
+    setActiveTab('operator');
+    await bootstrap(newSessionId);
+  },
   showToast,
 });
 
@@ -155,7 +166,7 @@ async function loadSessionDetails(sessionId, { silent = false } = {}) {
   }
 }
 
-async function bootstrap() {
+async function bootstrap(preferredSessionId = null) {
   showAlert('');
   try {
     const [usersRes, sessionsRes] = await Promise.all([
@@ -209,12 +220,13 @@ async function bootstrap() {
 
     const savedSessionId = localStorage.getItem('pjt_scan_session_id');
     const selectedId =
+      (preferredSessionId && state.sessions.some((s) => s.id === preferredSessionId) && preferredSessionId) ||
       (urlSessionId && state.sessions.some((s) => s.id === urlSessionId) && urlSessionId) ||
       (savedSessionId && state.sessions.some((s) => s.id === savedSessionId) && savedSessionId) ||
       state.sessions[0].id;
     sessionSelect.value = selectedId;
 
-    if (urlTab === 'inspector' || urlTab === 'operator') {
+    if (!preferredSessionId && (urlTab === 'inspector' || urlTab === 'operator')) {
       setActiveTab(urlTab);
     }
 

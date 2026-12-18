@@ -23,6 +23,7 @@ BEGIN;
 -- ---------------------------------------------------------------------
 DROP POLICY IF EXISTS "proto_utilisateurs_select" ON public.utilisateurs;
 DROP POLICY IF EXISTS "proto_vehicules_select" ON public.vehicules;
+DROP POLICY IF EXISTS "proto_vehicules_insert" ON public.vehicules;
 
 DROP POLICY IF EXISTS "proto_sessions_scan_select" ON public.sessions_scan;
 DROP POLICY IF EXISTS "proto_sessions_scan_insert" ON public.sessions_scan;
